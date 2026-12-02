@@ -17,7 +17,7 @@ export default String.raw`
     buildVersion: config.version,
     protocolVersion: config.protocolVersion, origin: location.origin,
     manager: info?.scriptHandler || '', managerVersion: info?.version || '',
-    available: Boolean(invoke), capabilities: ['text', 'binary', 'multipart', 'abort', 'hentaiverse', 'hentaiverse-services', 'exhentai'],
+    available: Boolean(invoke), capabilities: ['text', 'binary', 'multipart', 'abort', 'hentaiverse', 'hentaiverse-services', 'exhentai', 'request-ack'],
   }
   const active = new Map()
   const send = (data) => window.postMessage({ channel, direction: 'assistant', instance, ...data }, location.origin)
@@ -78,6 +78,7 @@ export default String.raw`
   }
 
   function startRequest(id, input) {
+    send({ action: 'accepted', id })
     let url, body
     try {
       if (!invoke) throw new Error('API_UNAVAILABLE')
@@ -101,6 +102,15 @@ export default String.raw`
       clearTimeout(timer)
       active.delete(id)
       send({ action: 'response', id, ...value })
+    }
+    const onerror = (error) => {
+      const detail = typeof error === 'string' ? error : [error?.name, error?.message].join(' ')
+      let code = 'NETWORK_ERROR'
+      if (/\b(?:timeout(?:error)?|timed out)\b/i.test(detail)) code = 'TIMEOUT'
+      else if (/\b(?:abort(?:ed|error)?|cancelled|canceled)\b/i.test(detail)) code = 'ABORTED'
+      else if (/NotAllowedError|SecurityError|permission[ _]denied|access denied|does not have permission|missing host permission/i.test(detail)) code = 'PERMISSION_DENIED'
+      else if (/(?:port|channel)[ _](?:is |was )?(?:closed|disconnected)|disconnected port|extension context invalidated|receiving end does not exist/i.test(detail)) code = 'CHANNEL_CLOSED'
+      finish({ ok: false, error: code })
     }
     const cancel = (reason = 'ABORTED') => {
       finish({ ok: false, error: reason })
@@ -140,13 +150,13 @@ export default String.raw`
         ? 'application/json' : 'application/x-www-form-urlencoded; charset=UTF-8'
       handle = invoke({ url, method: input.method, headers, data: body, timeout,
         responseType: input.binary ? 'arraybuffer' : 'text',
-        onload, onerror: () => finish({ ok: false, error: 'NETWORK_ERROR' }),
+        onload, onerror,
         ontimeout: () => cancel('TIMEOUT'), onabort: () => finish({ ok: false, error: 'ABORTED' }),
         upload: { onprogress: event => { if (!ended) send({ action: 'progress', id,
           loaded: event.loaded, total: event.lengthComputable ? event.total : undefined }) } },
       })
-      if (handle?.then) handle.then(onload, () => finish({ ok: false, error: 'NETWORK_ERROR' }))
-    } catch { finish({ ok: false, error: 'NETWORK_ERROR' }) }
+      if (handle?.then) handle.then(onload, onerror)
+    } catch (error) { onerror(error) }
   }
 
   window.addEventListener('message', event => {
