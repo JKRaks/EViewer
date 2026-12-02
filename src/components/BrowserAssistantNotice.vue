@@ -1,10 +1,20 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import Notice from '@/components/primitives/Notice.vue'
+import { Button } from '@/components/ui/button'
 import { t } from '@/i18n'
 import { connectorState } from '@/core/connector/connectorClient'
-import { connectionSettings } from '@/core/connector/connectionSettings'
+import { connectionSettings, galleryOrigin } from '@/core/connector/connectionSettings'
 import { ASSISTANT_SETTINGS } from '@/core/connector/connectorProtocol'
+
+const failedSource = computed(() => {
+  const origin = connectorState.requestFailure?.origin
+  return origin &&
+    ['https://e-hentai.org', 'https://exhentai.org', 'https://hentaiverse.org'].includes(origin)
+    ? origin
+    : galleryOrigin()
+})
 </script>
 
 <template>
@@ -43,6 +53,25 @@ import { ASSISTANT_SETTINGS } from '@/core/connector/connectorProtocol'
       <RouterLink :to="ASSISTANT_SETTINGS">{{ t('前往设置安装或更新浏览器助手') }}</RouterLink>
     </Notice>
   </div>
+  <div
+    v-if="connectionSettings.mode === 'local' && connectorState.requestFailure"
+    class="assistant-notice"
+  >
+    <Notice tone="warning" :title="t('请求失败，打开源站后重试。')">
+      <div class="mt-2 flex flex-wrap items-center gap-3">
+        <Button
+          as="a"
+          variant="outline"
+          :href="failedSource"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {{ t('打开源站') }}
+        </Button>
+        <RouterLink :to="ASSISTANT_SETTINGS">{{ t('查看诊断') }}</RouterLink>
+      </div>
+    </Notice>
+  </div>
 </template>
 
 <style scoped>
@@ -51,7 +80,7 @@ import { ASSISTANT_SETTINGS } from '@/core/connector/connectorProtocol'
   margin: 12px auto;
   padding: 0 20px;
 }
-a {
+a:not([data-slot='button']) {
   color: var(--primary);
   text-decoration: underline;
 }

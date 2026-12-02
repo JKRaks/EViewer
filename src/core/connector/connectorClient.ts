@@ -1,7 +1,7 @@
-import { reactive } from 'vue'
+import { reactive, watch } from 'vue'
 import { formatSystemMessage } from '@/i18n'
 import { eurlEnum } from '@/core/common/enum/eurlEnum'
-import { currentTransportSignal } from './connectionSettings'
+import { connectionSettings, currentTransportSignal } from './connectionSettings'
 import {
   assistantPath,
   CONNECTOR_CHANNEL,
@@ -29,7 +29,32 @@ export const connectorState = reactive({
   environment: 'unknown' as AssistantManifest['environment'] | 'unknown',
   expectedVersion: '',
   checkedAt: 0,
+  requestFailure: null as { origin: string; code: string } | null,
 })
+interface ConnectorDiagnostic {
+  startedAt: number
+  elapsedMs: number
+  origin: string
+  method: ConnectorRequest['method']
+  stage: 'sent' | 'accepted' | 'response'
+  attempt: number
+  status?: number
+  error?: string
+  scriptVersion: string
+  manager: string
+  managerVersion: string
+}
+export const connectorDiagnostics = reactive<ConnectorDiagnostic[]>([])
+export function getConnectorDiagnostics() {
+  return JSON.stringify({ userAgent: navigator.userAgent, requests: connectorDiagnostics }, null, 2)
+}
+watch(
+  () => [connectionSettings.mode, connectionSettings.site],
+  () => {
+    connectorState.requestFailure = null
+  },
+  { flush: 'sync' },
+)
 const identities = new Map<string, ConnectorIdentity>()
 const pending = new Map<
   string,
@@ -37,6 +62,9 @@ const pending = new Map<
     finish: (error?: Error, result?: ConnectorResult) => void
     progress?: (loaded: number, total?: number) => void
     instance: string
+    deadline: number
+    expire: (code?: string) => void
+    diagnostic: ConnectorDiagnostic
   }
 >()
 let running = false
@@ -95,8 +123,10 @@ function receive(event: MessageEvent) {
   }
   const request = pending.get(message.id)
   if (!request || request.instance !== message.instance) return
-  if (message.action === 'progress') request.progress?.(message.loaded, message.total)
+  if (message.action === 'accepted') request.diagnostic.stage = 'accepted'
+  else if (message.action === 'progress') request.progress?.(message.loaded, message.total)
   else if (message.action === 'response') {
+    if (message.ok) request.diagnostic.stage = 'response'
     if (message.ok && message.result && Number.isInteger(message.result.status))
       request.finish(undefined, message.result)
     else request.finish(connectorError(message.error))
@@ -107,7 +137,11 @@ function connectorError(code: string) {
   const messages: Record<string, string> = {
     ABORTED: '请求已取消',
     TIMEOUT: '请求超时，请稍后重试',
+    RESUME_TIMEOUT: '请求超时，请稍后重试',
     NETWORK_ERROR: '网络连接失败，请检查网络后重试',
+    CHANNEL_CLOSED: '浏览器助手连接已中断',
+    PERMISSION_DENIED: '扩展无权访问源站',
+    NOT_READY: '浏览器助手未就绪，请前往设置安装或重新检测',
     TARGET_NOT_ALLOWED: '本机代理不支持此请求地址',
     BODY_TOO_LARGE: '上传图片体积超过限制',
     RESPONSE_TOO_LARGE: '源站响应体积超过限制',
@@ -115,8 +149,9 @@ function connectorError(code: string) {
     REQUEST_LIMIT: '本机请求过多，请稍后重试',
     INVALID_BODY: '本机请求格式不正确',
   }
-  const error = new Error(
-    formatSystemMessage(messages[code] || '本机请求失败，请重新检测浏览器助手'),
+  const error = Object.assign(
+    new Error(formatSystemMessage(messages[code] || '本机请求失败，请重新检测浏览器助手')),
+    { code: messages[code] ? code : 'REQUEST_FAILED' },
   )
   error.name = code === 'ABORTED' ? 'AbortError' : 'ConnectorError'
   return error
@@ -208,19 +243,19 @@ export function startConnector() {
   void detectConnector()
 }
 function resume() {
-  if (
-    document.visibilityState === 'visible' &&
-    Date.now() - connectorState.checkedAt > 5 * 60_000
-  ) {
-    void detectConnector()
-  }
+  if (document.visibilityState !== 'visible') return
+  for (const request of pending.values())
+    if (Date.now() >= request.deadline) request.expire('RESUME_TIMEOUT')
+  void detectConnector()
 }
 export function stopConnector() {
+  running = false
   window.removeEventListener('message', receive)
   document.removeEventListener('visibilitychange', resume)
   window.removeEventListener('pageshow', resume)
   clearTimeout(discoveryTimer)
   finishDiscovery?.()
+  finishDiscovery = undefined
   discoveryPromise = undefined
   identities.clear()
   connectorState.identity = null
@@ -229,24 +264,62 @@ export function stopConnector() {
     post({ action: 'abort', id, instance: request.instance })
     request.finish(connectorError('ABORTED'))
   }
-  running = false
+}
+
+interface ConnectorRequestOptions {
+  signal?: AbortSignal
+  onUploadProgress?: (loaded: number, total?: number) => void
 }
 
 export async function requestConnector(
   input: ConnectorRequest,
-  options: {
-    signal?: AbortSignal
-    onUploadProgress?: (loaded: number, total?: number) => void
-  } = {},
+  options: ConnectorRequestOptions = {},
 ): Promise<ConnectorResult> {
   const transportSignal = currentTransportSignal()
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, transportSignal])
+    : transportSignal
+  const origin = new URL(input.url).origin
   if (!running) startConnector()
-  if (discoveryPromise) await discoveryPromise
-  if (transportSignal.aborted || options.signal?.aborted) throw connectorError('ABORTED')
-  const identity = connectorState.identity
-  if (!identity || connectorState.phase !== 'ready') {
-    throw new Error(formatSystemMessage('浏览器助手未就绪，请前往设置安装或重新检测'))
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const result = await sendConnectorRequest(input, { ...options, signal }, attempt)
+      if (
+        result.status >= 200 &&
+        result.status < 400 &&
+        connectorState.requestFailure?.origin === origin
+      )
+        connectorState.requestFailure = null
+      return result
+    } catch (error) {
+      if (signal.aborted || !running) throw connectorError('ABORTED')
+      const code = (error as ReturnType<typeof connectorError>).code
+      const recoverable = ['TIMEOUT', 'NETWORK_ERROR', 'CHANNEL_CLOSED'].includes(code)
+      if (attempt === 1 && input.method === 'GET' && recoverable) {
+        await detectConnector()
+        continue
+      }
+      if (
+        recoverable ||
+        code === 'RESUME_TIMEOUT' ||
+        code === 'PERMISSION_DENIED' ||
+        (attempt === 2 && code === 'NOT_READY')
+      )
+        connectorState.requestFailure = { origin, code }
+      throw error
+    }
   }
+}
+
+async function sendConnectorRequest(
+  input: ConnectorRequest,
+  options: ConnectorRequestOptions & { signal: AbortSignal },
+  attempt: number,
+): Promise<ConnectorResult> {
+  if (discoveryPromise) await discoveryPromise
+  if (options.signal.aborted || !running) throw connectorError('ABORTED')
+  const identity = connectorState.identity
+  if (!identity || connectorState.phase !== 'ready') throw connectorError('NOT_READY')
   const capability = input.binary
     ? 'binary'
     : input.body?.kind === 'multipart'
@@ -270,27 +343,51 @@ export async function requestConnector(
   const id = `request-${Date.now()}-${++sequence}`
   return new Promise((resolve, reject) => {
     const signal = options.signal
-      ? AbortSignal.any([options.signal, transportSignal])
-      : transportSignal
+    const diagnostic: ConnectorDiagnostic = {
+      startedAt: Date.now(),
+      elapsedMs: 0,
+      origin: targetUrl.origin,
+      method: input.method,
+      stage: 'sent',
+      attempt,
+      scriptVersion: identity.scriptVersion,
+      manager: identity.manager,
+      managerVersion: identity.managerVersion,
+    }
     const abort = () => {
       post({ action: 'abort', instance: identity.instance, id })
       finish(connectorError('ABORTED'))
     }
-    const timer = setTimeout(
-      () => {
-        post({ action: 'abort', instance: identity.instance, id })
-        finish(connectorError('TIMEOUT'))
-      },
-      (input.timeout || 30000) + 1500,
-    )
+    const expire = (code = 'TIMEOUT') => {
+      post({ action: 'abort', instance: identity.instance, id })
+      finish(connectorError(code))
+    }
+    const timeout = Math.min(Math.max(input.timeout || 30000, 100), 60000) + 1500
+    const timer = setTimeout(expire, timeout)
     const finish = (error?: Error, result?: ConnectorResult) => {
       if (!pending.delete(id)) return
       clearTimeout(timer)
       signal.removeEventListener('abort', abort)
+      diagnostic.elapsedMs = Date.now() - diagnostic.startedAt
+      diagnostic.status = result?.status
+      diagnostic.error = error
+        ? (error as ReturnType<typeof connectorError>).code
+        : result && (result.status < 200 || result.status >= 400)
+          ? 'HTTP_ERROR'
+          : undefined
+      connectorDiagnostics.push(diagnostic)
+      connectorDiagnostics.splice(0, Math.max(0, connectorDiagnostics.length - 20))
       if (error) reject(error)
       else resolve(result!)
     }
-    pending.set(id, { finish, progress: options.onUploadProgress, instance: identity.instance })
+    pending.set(id, {
+      finish,
+      progress: options.onUploadProgress,
+      instance: identity.instance,
+      deadline: diagnostic.startedAt + timeout,
+      expire,
+      diagnostic,
+    })
     signal.addEventListener('abort', abort, { once: true })
     post({ action: 'request', instance: identity.instance, id, request: input })
   })
