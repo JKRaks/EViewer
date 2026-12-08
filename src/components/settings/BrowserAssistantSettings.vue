@@ -23,8 +23,10 @@ import {
 import {
   assistantUrl,
   checkAssistantVersion,
+  connectorDiagnostics,
   connectorState,
   detectConnector,
+  getConnectorDiagnostics,
 } from '@/core/connector/connectorClient'
 import type { AssistantFlavor } from '@/core/connector/connectorProtocol'
 import { localSession, refreshLocalAuthState, useAuthState } from '@/core/auth/authState'
@@ -92,6 +94,19 @@ const section = ref<HTMLElement>()
 const route = useRoute()
 const checking = ref(false)
 const addressVisible = ref(false)
+const manualDiagnostics = ref('')
+const lastRequest = computed(() =>
+  connectorDiagnostics
+    .filter((entry) => entry.error !== 'ABORTED' && (entry.error || entry.status !== undefined))
+    .at(-1),
+)
+const lastRequestStatus = computed(() => {
+  const request = lastRequest.value
+  if (!request) return t('暂无本机请求记录')
+  return request.error || !request.status || request.status >= 400
+    ? t('最近本机请求失败')
+    : t('最近本机请求成功')
+})
 const status = computed(() =>
   t(
     {
@@ -157,6 +172,16 @@ async function copyAddress() {
     notify.success(t('已复制'))
   } catch {
     addressVisible.value = true
+  }
+}
+async function copyDiagnostics() {
+  const report = getConnectorDiagnostics()
+  try {
+    await navigator.clipboard.writeText(report)
+    manualDiagnostics.value = ''
+    notify.success(t('已复制'))
+  } catch {
+    manualDiagnostics.value = report
   }
 }
 async function scrollToEntry() {
@@ -236,6 +261,27 @@ onMounted(scrollToEntry)
         t('重新检测')
       }}</ActionButton>
     </div>
+    <template v-if="!installationOnly">
+      <div class="assistant-row">
+        <div aria-live="polite">
+          <strong>{{ lastRequestStatus }}</strong>
+          <p v-if="lastRequest">
+            {{ lastRequest.origin }}
+            <template v-if="lastRequest.status"> · HTTP {{ lastRequest.status }}</template>
+          </p>
+        </div>
+        <ActionButton :icon="Copy" @click="copyDiagnostics">{{ t('复制诊断') }}</ActionButton>
+      </div>
+      <textarea
+        v-if="manualDiagnostics"
+        class="assistant-address"
+        readonly
+        rows="5"
+        :value="manualDiagnostics"
+        :aria-label="t('诊断信息，可选择复制')"
+        @focus="($event.target as HTMLTextAreaElement).select()"
+      />
+    </template>
     <Notice
       v-if="
         connectorState.versionStatus === 'mismatch' && connectorState.environment === 'production'
