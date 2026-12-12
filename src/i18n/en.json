@@ -981,6 +981,8 @@
   "会员 ID": "Member ID",
   "EHG 排行榜": "EHG Toplists",
   "第 {p0} 张图片": "Image {p0}",
+  "正在加载第 {p0} 张图片": "Loading image {p0}",
+  "重新加载第 {p0} 张图片": "Reload image {p0}",
   "未知数量的": "an unknown amount of",
   "全部能力与精通点分配": "all ability and mastery point allocations",
   "此能力": "this ability",

@@ -9,20 +9,15 @@ export class bookImageBusi {
    * @param param
    * @returns
    */
-  async getBookImage(param: bookImgInput): Promise<bookImgOutput> {
+  async getBookImage(param: bookImgInput, signal?: AbortSignal): Promise<bookImgOutput> {
     const result: bookImgOutput = new bookImgOutput()
-    const htmlResult = await httpClass.sendRequest(param)
+    const htmlResult = await httpClass.sendRequest(param, { signal })
     if (htmlResult.isSuccess) {
       const bodyParser = parserClass.loadBody(htmlResult.data!)
       const imageInfo = bodyParser.getElementBySelector(['div#i1'])
-      if (!imageInfo) {
-        result.isSuccess = false
-        result.msg = '解析失败'
-      }
-
       result.bookName = imageInfo.getElementBySelector(['h1']).text
 
-      const pageElement = imageInfo.getElementsBySelector(['div#i2', 'div.sn', 'div', 'span']) || []
+      const pageElement = imageInfo.getElementsBySelector(['div#i2', 'div.sn', 'div', 'span'])
       if (pageElement.length >= 2) {
         result.index = parseInt(pageElement[0]?.text || '0') || 0
         result.totalCount = parseInt(pageElement[1]?.text || '0') || 0
