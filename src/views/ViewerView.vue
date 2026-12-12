@@ -3,6 +3,7 @@ import { allowAppLaunchInteraction, useAppLaunchReadiness } from '@/lib/appLaunc
 import { t } from '@/i18n'
 
 import GalleryContentWarning from '@/components/GalleryContentWarning.vue'
+import ReaderImageLoading from '@/components/ReaderImageLoading.vue'
 import { acceptGalleryWarning } from '@/core/books/galleryContentWarning'
 import ActionButton from '@/components/primitives/ActionButton.vue'
 import SkeletonBlock from '@/components/primitives/SkeletonBlock.vue'
@@ -51,7 +52,7 @@ interface ViewerImageItem {
   ordinal: number
   imageId: string
   url: string
-  loading: boolean
+  request?: AbortController
   rendered: boolean
   loadRequested: boolean
   failed: boolean
@@ -156,6 +157,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   isViewUnmounted = true
+  clearReaderImages()
   imageObserver?.disconnect()
   layoutObserver?.disconnect()
   cancelAnimationFrame(visibleImageFrame)
@@ -220,14 +222,7 @@ function requestVisibleImageUpdate() {
   if (visibleImageFrame) return
   visibleImageFrame = requestAnimationFrame(() => {
     visibleImageFrame = 0
-    if (
-      !scrollRoot ||
-      isViewUnmounted ||
-      pageData.loading ||
-      pageJumpLoading.value ||
-      loadingPrevious.value
-    )
-      return
+    if (!scrollRoot || isViewUnmounted || pageData.loading) return
     const { top, bottom } = getLayoutScrollViewport()
     const center = (top + bottom) / 2
     const atEnd =
@@ -314,6 +309,7 @@ async function jumpToPage() {
   pageJumpLoading.value = true
   pageJumpError.value = ''
   try {
+    let pendingImages: Promise<void> | undefined
     if (!bookImages.value.some((image) => image.ordinal === ordinal)) {
       const pageIndex = Math.floor((ordinal - 1) / 20)
       const imageIndex = (ordinal - 1) % 20
@@ -323,20 +319,14 @@ async function jumpToPage() {
         throw new Error(targetPage.msg || t('跳转失败，请重试。'))
       }
 
-      pageData.loading = true
-      retainedAnchor = undefined
-      upwardIntentUntil = 0
       readerError.value = ''
       moreError.value = ''
       previousError.value = ''
-      bookImages.value = []
-      bookInfo = null
-      currentPageQueue = null
+      clearReaderImages()
       bookInfo = targetPage
       pageData.pageIndex = targetPage.pageIndex
       pageData.noMore = false
-      await appendPageInOrder(targetPage, imageIndex)
-      if (isViewUnmounted) return
+      pendingImages = appendPageInOrder(targetPage, imageIndex)
     }
 
     retainedAnchor = undefined
@@ -354,13 +344,14 @@ async function jumpToPage() {
       lastMainScrollTop = getLayoutScrollTop()
     }
     currentImageOrdinal.value = ordinal
+    requestVisibleImageUpdate()
+    await pendingImages
   } catch (error) {
     if (!isViewUnmounted)
       pageJumpError.value = error instanceof Error ? error.message : t('跳转失败，请重试。')
   } finally {
     if (!isViewUnmounted) {
       pageJumpLoading.value = false
-      pageData.loading = false
       refreshNoMoreState()
     }
   }
@@ -405,7 +396,7 @@ async function initialize(forceRefresh = false) {
 
   try {
     pageData.loading = true
-    bookImages.value = []
+    clearReaderImages()
     bookInfo = null
     bookMetadata = null
     currentPageQueue = null
@@ -477,6 +468,8 @@ async function initialize(forceRefresh = false) {
     if (!bookInfo.isSuccess || isViewUnmounted)
       throw new Error(bookInfo.msg || t('加载阅读位置失败'))
     pageData.pageIndex = bookInfo.pageIndex
+    // 首批占位框出现后即可阅读和重试，不必等整批图片取址完成。
+    pageData.loading = false
     await appendPageInOrder(bookInfo, (resumeOrdinal - 1) % 20)
   } catch (error) {
     if (!isViewUnmounted)
@@ -610,16 +603,11 @@ async function loadPreviousImages() {
       ordinal: pageIndex * 20 + start + index + 1,
       imageId,
       url: getReusableCachedImageUrl(imageId),
-      loading: false,
       rendered: false,
       loadRequested: false,
       failed: false,
       autoRetryAttempted: false,
     }))
-    for (const item of previousItems) {
-      if (!item.url) await loadImageItem(item)
-      if (isViewUnmounted) return
-    }
     // 网络等待期间用户可能继续滚动，插入前再取锚点位置。
     const anchorTop = anchor?.getBoundingClientRect().top ?? 0
     retainedAnchor = anchor ? { node: anchor, top: anchorTop } : undefined
@@ -628,6 +616,10 @@ async function loadPreviousImages() {
     if (anchor && scrollRoot)
       scrollLayoutTo(getLayoutScrollTop() + anchor.getBoundingClientRect().top - anchorTop)
     if (scrollRoot) lastMainScrollTop = getLayoutScrollTop()
+    for (const item of bookImages.value.slice(0, previousItems.length)) {
+      if (isViewUnmounted) return
+      if (!item.url && !item.request) await loadImageItem(item)
+    }
   } catch (error) {
     if (!isViewUnmounted)
       previousError.value =
@@ -674,7 +666,6 @@ async function appendPageInOrder(current: bookInfoOutput, startImageIndex = 0): 
         ordinal: current.pageIndex * 20 + startImageIndex + index + 1,
         imageId,
         url,
-        loading: false,
         rendered: false,
         loadRequested: false,
         failed: !url,
@@ -711,7 +702,6 @@ async function loadNextImageBatch(): Promise<void> {
         ordinal: queue.pageIndex * 20 + batchStart + index + 1,
         imageId,
         url: getReusableCachedImageUrl(imageId),
-        loading: false,
         rendered: false,
         loadRequested: false,
         failed: false,
@@ -719,25 +709,11 @@ async function loadNextImageBatch(): Promise<void> {
       })),
     )
 
-    for (let currentIndex = 0; currentIndex < batchImageIds.length; currentIndex++) {
-      if (isViewUnmounted) {
-        return
-      }
-
-      const target = bookImages.value[startIndex + currentIndex]
-      if (!target) {
-        continue
-      }
-
-      if (!target.url) {
-        await loadImageItem(target)
-      }
-
-      queue.nextImageIndex = batchStart + currentIndex + 1
+    for (const item of bookImages.value.slice(startIndex)) {
+      if (isViewUnmounted) return
+      if (!item.url && !item.request) await loadImageItem(item)
+      queue.nextImageIndex++
       await updateImagePageProgress(queue.bookId, queue.pageIndex, queue.nextImageIndex)
-      if (isViewUnmounted) {
-        return
-      }
     }
   } finally {
     if (!isViewUnmounted) {
@@ -747,68 +723,55 @@ async function loadNextImageBatch(): Promise<void> {
   }
 }
 
+function clearReaderImages() {
+  for (const image of bookImages.value) image.request?.abort()
+  bookImages.value = []
+}
+
 async function loadImageItem(target: ViewerImageItem): Promise<void> {
-  if (isViewUnmounted || target.loading) {
-    return
-  }
+  const request = new AbortController()
+  target.request = request
 
-  target.url = ''
-  target.rendered = false
-  target.failed = false
-  target.loading = true
-
-  try {
-    const input = new bookImgInput()
-    input.imageId = target.imageId
-    const result = await imageBusi.getBookImage(input)
-    if (result.isSuccess && result.dataOrDefault) {
-      const url = result.dataOrDefault
-      await cacheImageUrl(bookId ?? '', target.imageId, url)
-      cachedImageUrls.set(target.imageId, url)
-      if (!isViewUnmounted) {
-        const dimensions = result.imageSize.match(/(\d+)\s*x\s*(\d+)/i)
-        if (dimensions && Number(dimensions[2]) > 0)
-          target.aspectRatio = Number(dimensions[1]) / Number(dimensions[2])
-        target.url = url
-      }
-    } else {
-      if (!isViewUnmounted) {
-        target.failed = true
-      }
-    }
-  } catch (error) {
+  const input = new bookImgInput()
+  input.imageId = target.imageId
+  const result = await imageBusi.getBookImage(input, request.signal).catch((error) => {
     console.error(t('加载图片失败: {p0}', { p0: target.imageId }), error)
+  })
+  if (request.signal.aborted) return
+
+  target.request = undefined
+  if (!result?.data) {
     target.failed = true
-  } finally {
-    if (!isViewUnmounted) {
-      target.loading = false
-    }
-  }
-}
-
-async function retryImage(image: ViewerImageItem) {
-  image.autoRetryAttempted = false
-  await loadImageItem(image)
-}
-
-async function handleImageLoadError(image: ViewerImageItem) {
-  if (isViewUnmounted || image.loading) {
     return
   }
 
-  const shouldAutoRetry = !image.autoRetryAttempted
-  image.autoRetryAttempted = true
-  image.url = ''
-  image.rendered = false
-  image.loading = shouldAutoRetry
-  image.failed = !shouldAutoRetry
-  cachedImageUrls.delete(image.imageId)
-  await invalidateCachedImageUrl(bookId ?? '', image.imageId)
+  const dimensions = result.imageSize.match(/(\d+)\s*x\s*(\d+)/i)
+  if (dimensions && Number(dimensions[2]) > 0)
+    target.aspectRatio = Number(dimensions[1]) / Number(dimensions[2])
+  target.url = result.data
+  cachedImageUrls.set(target.imageId, target.url)
+  void cacheImageUrl(bookId ?? '', target.imageId, target.url)
+}
 
-  if (shouldAutoRetry && !isViewUnmounted) {
-    image.loading = false
-    await loadImageItem(image)
+function retryImage(image: ViewerImageItem, automatic = false) {
+  if (image.url) {
+    // 主动中止旧下载，否则浏览器会合并同一地址的请求。
+    if (!automatic) {
+      document
+        .querySelector(`.viewer-view .image-block[data-ordinal="${image.ordinal}"] img`)
+        ?.removeAttribute('src')
+    }
+    cachedImageUrls.delete(image.imageId)
+    void invalidateCachedImageUrl(bookId ?? '', image.imageId)
+    image.url = ''
   }
+  image.failed = automatic && image.autoRetryAttempted
+  if (image.failed) return
+
+  image.request?.abort()
+  image.autoRetryAttempted = automatic
+  image.loadRequested = true
+  void loadImageItem(image)
 }
 
 function getReusableCachedImageUrl(imageId: string): string {
@@ -907,18 +870,13 @@ function createFailedBookInfo(msg: string): bookInfoOutput {
           :style="{ aspectRatio: image.aspectRatio || 3 / 4 }"
           :aria-busy="!image.rendered && !image.failed"
         >
-          <SkeletonLine
-            v-if="!image.rendered && !image.failed"
-            variant="image"
-            class="reader-placeholder"
-          />
           <MediaImage
             v-if="image.url && image.loadRequested"
             :src="image.url"
             :alt="t('第 {p0} 张图片', { p0: image.ordinal })"
             class="reader-image"
             @load="handleImageRendered(image, $event)"
-            @error="handleImageLoadError(image)"
+            @error="retryImage(image, true)"
           />
           <button
             v-else-if="image.failed"
@@ -931,6 +889,13 @@ function createFailedBookInfo(msg: string): bookInfoOutput {
             </IconFrame>
             <span>{{ t('图片加载失败，点击重试') }}</span>
           </button>
+          <div v-if="!image.rendered && !image.failed" class="reader-placeholder">
+            <ReaderImageLoading
+              v-if="image.request || (image.url && image.loadRequested)"
+              :ordinal="image.ordinal"
+              @reload="retryImage(image)"
+            />
+          </div>
         </div>
       </div>
     </div>
@@ -1056,6 +1021,9 @@ function createFailedBookInfo(msg: string): bookInfoOutput {
 .reader-frame :deep(.ui-image__inner) {
   height: 100%;
   object-fit: contain;
+}
+.reader-placeholder {
+  background: var(--muted);
 }
 
 .image-skeleton {
