@@ -6,6 +6,7 @@ import ActionButton from '@/components/primitives/ActionButton.vue'
 import ChoiceGroup from '@/components/primitives/ChoiceGroup.vue'
 import RadioChoice from '@/components/primitives/RadioChoice.vue'
 import BrowserAssistantSettings from '@/components/settings/BrowserAssistantSettings.vue'
+import { assistantReload } from '@/composables/useBrowserAssistant'
 import { connectionSettings, type RequestMode } from '@/core/connector/connectionSettings'
 import {
   completeConnectionOnboarding,
@@ -18,7 +19,9 @@ import { allowAppLaunchInteraction } from '@/lib/appLaunch'
 const route = useRoute()
 const router = useRouter()
 const revisiting = connectionOnboarding.status === 'completed'
-const selectedMode = ref<RequestMode>(revisiting ? connectionSettings.mode : 'local')
+const selectedMode = ref<RequestMode>(
+  revisiting && !assistantReload ? connectionSettings.mode : 'local',
+)
 const submitted = ref(false)
 const heading = ref<HTMLElement>()
 const canContinue = computed(
@@ -74,7 +77,7 @@ onMounted(async () => {
         id="guide-next-step"
         role="status"
       >
-        {{ t('安装并连接助手后即可继续。安装期间可以离开此页，返回后刷新或重新检测。') }}
+        {{ t('连接浏览器助手后即可继续。') }}
       </p>
       <div class="guide-actions">
         <ActionButton variant="default" :disabled="!canContinue" @click="confirm">{{
