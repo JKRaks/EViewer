@@ -1196,6 +1196,8 @@
   "脚本版本": "Script version",
   "线上版本": "Deployed version",
   "重新检测": "Check again",
+  "刷新并检测": "Reload and check",
+  "检测中…": "Checking…",
   "请将脚本替换为 main 当前线上版本": "Replace the script with the version currently deployed from main.",
   "安装后刷新 EViewer，再检测版本。版本较新或来自实验环境时也需要核对。": "Refresh EViewer after installation and check again. Newer or experimental versions also need to match.",
   "安装与更新": "Installation and updates",
@@ -1294,7 +1296,7 @@
   "请先在账号信息中完成当前连接模式的登录验证。": "Verify your login for the current connection mode in Account first.",
   "画廊和 HentaiVerse 均使用所选连接方式。本机请求失败后不会自动切回服务代理。": "Galleries and HentaiVerse use the selected connection. Local request failures do not switch to the server proxy.",
   "在同一浏览器登录所选画廊站点，再检测登录状态。本机请求使用源站会话，不向服务代理同步 Cookie。": "Sign in to the selected gallery site in the same browser, then check your session. Local requests do not sync cookies to the server proxy.",
-  "允许扩展访问本站及所选源站，刷新本页后点击“重新检测”；连接成功即可选择“本机代理”。": "Allow the extension to access this site and the selected source site, refresh, then check the connection and choose Local proxy.",
+  "允许扩展访问本站及所选源站，安装完成后点击“刷新并检测”。": "Allow the extension to access this site and the selected gallery site. After installation, click “Reload and check”.",
   "本机模式通过脚本从当前浏览器访问所选画廊站点。": "Local mode accesses the selected gallery site through a userscript in this browser.",
   "画廊站点": "Gallery site",
   "ExHentai 需要账号已有访问权限。本机模式请先在同一浏览器打开源站。": "ExHentai requires an account with access. In local mode, first open the source site in the same browser.",
@@ -1614,7 +1616,7 @@
   "安装助手后，由当前浏览器连接源站，使用同一浏览器的源站登录状态。": "Install the assistant to connect through this browser using its source-site session.",
   "通过本站服务连接源站，无需安装助手。登录相关功能需另行配置认证。": "Connect through this site's server without installing an assistant. Account features require separate authentication setup.",
   "此选择同时用于画廊和 HentaiVerse，可随时在设置中更改。": "This choice applies to galleries and HentaiVerse. You can change it in Settings anytime.",
-  "安装并连接助手后即可继续。安装期间可以离开此页，返回后刷新或重新检测。": "Connect the assistant to continue. You can leave this page to install it, then return and refresh or check again.",
+  "连接浏览器助手后即可继续。": "Connect the browser assistant to continue.",
   "确认并继续": "Confirm and continue",
   "返回设置": "Back to Settings"
 }
