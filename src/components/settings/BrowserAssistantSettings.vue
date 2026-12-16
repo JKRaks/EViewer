@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ArrowUpRight, Copy, Download, Monitor, RefreshCw } from '@lucide/vue'
 import { t } from '@/i18n'
 import ChoiceGroup from '@/components/primitives/ChoiceGroup.vue'
@@ -10,6 +10,11 @@ import Notice from '@/components/primitives/Notice.vue'
 import TagChip from '@/components/primitives/TagChip.vue'
 import { Button } from '@/components/ui/button'
 import { notify } from '@/components/primitives/feedback'
+import {
+  assistantReload,
+  reloadForAssistant,
+  restoreAssistantScroll,
+} from '@/composables/useBrowserAssistant'
 import { detectAuthInstallEnvironment, type AuthInstallContext } from '@/lib/authInstallEnvironment'
 import windowsIcon from '@/assets/platform-icons/windows.svg?raw'
 import appleIcon from '@/assets/platform-icons/apple.svg?raw'
@@ -91,8 +96,16 @@ const flavor = ref<AssistantFlavor>(
 )
 const authState = useAuthState()
 const section = ref<HTMLElement>()
+const installation = ref<HTMLDetailsElement>()
+const installOpen = assistantReload?.installOpen
 const route = useRoute()
+const router = useRouter()
 const checking = ref(false)
+const detecting = computed(() => checking.value || connectorState.phase === 'detecting')
+const checkLabel = computed(() => {
+  if (detecting.value) return t('检测中…')
+  return connectorState.phase === 'missing' ? t('刷新并检测') : t('重新检测')
+})
 const addressVisible = ref(false)
 const manualDiagnostics = ref('')
 const lastRequest = computed(() =>
@@ -149,7 +162,7 @@ watch(
 )
 
 async function check() {
-  if (checking.value) return
+  if (connectorState.phase === 'missing') return reloadForAssistant(installation.value!.open)
   checking.value = true
   try {
     await detectConnector()
@@ -190,7 +203,10 @@ async function scrollToEntry() {
   section.value?.scrollIntoView({ block: 'start' })
 }
 watch(() => route.hash, scrollToEntry)
-onMounted(scrollToEntry)
+onMounted(async () => {
+  await router.isReady()
+  if (!restoreAssistantScroll()) await scrollToEntry()
+})
 </script>
 
 <template>
@@ -257,9 +273,9 @@ onMounted(scrollToEntry)
           >
         </p>
       </div>
-      <ActionButton :icon="RefreshCw" :loading="checking" @click="check">{{
-        t('重新检测')
-      }}</ActionButton>
+      <ActionButton :icon="RefreshCw" :loading="detecting" @click="check">
+        {{ checkLabel }}
+      </ActionButton>
     </div>
     <template v-if="!installationOnly">
       <div class="assistant-row">
@@ -291,7 +307,11 @@ onMounted(scrollToEntry)
       :description="t('安装后刷新 EViewer，再检测版本。版本较新或来自实验环境时也需要核对。')"
     />
 
-    <details class="assistant-install" :open="installationOnly && connectorState.phase !== 'ready'">
+    <details
+      ref="installation"
+      class="assistant-install"
+      :open="installOpen ?? (installationOnly && connectorState.phase !== 'ready')"
+    >
       <summary>
         {{ t('安装与更新') }}
         <small>{{ flavor === 'userscripts' ? 'Safari Userscripts' : 'Tampermonkey' }}</small>
@@ -359,11 +379,7 @@ onMounted(scrollToEntry)
         <li>
           <strong>{{ t('返回并检测') }}</strong>
           <p>
-            {{
-              t(
-                '允许扩展访问本站及所选源站，刷新本页后点击“重新检测”；连接成功即可选择“本机代理”。',
-              )
-            }}
+            {{ t('允许扩展访问本站及所选源站，安装完成后点击“刷新并检测”。') }}
           </p>
         </li>
       </ol>
