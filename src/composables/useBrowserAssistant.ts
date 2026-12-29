@@ -5,6 +5,39 @@ import {
   listenForConnectionSettings,
 } from '@/core/connector/connectionSettings'
 import { localSession, refreshLocalAuthState, refreshServerAuthState } from '@/core/auth/authState'
+import { getLayoutScrollTop, scrollLayoutTo } from './layoutScroll'
+
+const reloadKey = () => `assistant-reload:${location.href}`
+export let assistantReload: { top: number; installOpen: boolean } | undefined
+
+try {
+  const saved = sessionStorage.getItem(reloadKey())
+  if (saved) {
+    assistantReload = JSON.parse(saved)
+    sessionStorage.removeItem(reloadKey())
+  }
+} catch {
+  // 浏览器禁用存储时使用默认位置。
+}
+
+export function reloadForAssistant(installOpen: boolean) {
+  try {
+    sessionStorage.setItem(reloadKey(), JSON.stringify({ top: getLayoutScrollTop(), installOpen }))
+  } catch {
+    // 存储不可用时仍可刷新页面。
+  }
+  window.location.reload()
+}
+
+export function restoreAssistantScroll() {
+  const saved = assistantReload
+  if (!saved) return false
+  requestAnimationFrame(() => {
+    scrollLayoutTo(saved.top)
+    assistantReload = undefined
+  })
+  return true
+}
 
 /** Discovery also runs in the guide; authentication starts only with app content. */
 export function useBrowserAssistant(contentEnabled: () => boolean) {

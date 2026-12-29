@@ -1,0 +1,22 @@
+name: Main pull request
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited]
+
+permissions: {}
+
+jobs:
+  main-source:
+    name: Main PR source guard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Only accept this repository's pre branch
+        env:
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          if [[ "$HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" || "$GITHUB_HEAD_REF" != "pre" ]]; then
+            echo "::error::main 只接受本仓库 pre 分支的 PR，请先将修改合入 pre。"
+            exit 1
+          fi
